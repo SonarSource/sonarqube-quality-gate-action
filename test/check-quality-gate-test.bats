@@ -4,6 +4,7 @@ setup() {
   DIR="$( cd "$( dirname "$BATS_TEST_FILENAME" )" >/dev/null 2>&1 && pwd )"
   PATH="$DIR/../src:$PATH"
   export GITHUB_OUTPUT=${BATS_TEST_TMPDIR}/github_output
+  unset GITHUB_STEP_SUMMARY
   touch ${GITHUB_OUTPUT}
   touch metadata_tmp
 }
@@ -188,6 +189,7 @@ teardown() {
 
 @test "fail when Quality Gate status ERROR" {
   export SONAR_TOKEN="test"
+  export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/job summary"
   echo "serverUrl=http://localhost:9000" >> metadata_tmp
   echo "ceTaskUrl=http://localhost:9000/api/ce/task?id=AXlCe3gsFwOUsY8YKHTn" >> metadata_tmp
   echo "dashboardUrl=http://localhost:9000/dashboard?id=project&branch=master" >> metadata_tmp
@@ -211,6 +213,54 @@ teardown() {
   [[ "${github_out_actual}" = "quality-gate-status=FAILED" ]]
   [[ "$output" = *"Quality Gate has FAILED."* ]]
   [[ "$output" = *"Detailed information can be found at: http://localhost:9000/dashboard?id=project&branch=master"* ]]
+  [[ "$output" != *"Failed quality gate conditions"* ]]
+  [ ! -e "$GITHUB_STEP_SUMMARY" ]
+}
+
+@test "report only failed Quality Gate conditions in the log and job summary" {
+  export SONAR_TOKEN="test"
+  export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/job summary"
+  printf 'Existing job summary\n\n' > "$GITHUB_STEP_SUMMARY"
+  echo "serverUrl=http://localhost:9000" >> metadata_tmp
+  echo "ceTaskUrl=http://localhost:9000/api/ce/task?id=task-id" >> metadata_tmp
+
+  function curl() {
+    case "${@: -1}" in
+      "http://localhost:9000/api/ce/task?id=task-id")
+        echo '{"task":{"analysisId":"analysis-id","status":"SUCCESS"}}'
+        ;;
+      "http://localhost:9000/api/qualitygates/project_status?analysisId=analysis-id")
+        cat <<'JSON'
+{
+  "projectStatus": {
+    "status": "ERROR",
+    "conditions": [
+      {"status":"OK","metricKey":"new_violations","comparator":"GT","actualValue":"1","errorThreshold":"2"},
+      {"status":"ERROR","metricKey":"new_coverage","comparator":"LT","actualValue":"65.9","errorThreshold":"80"},
+      {"status":"ERROR","metricKey":"new_blocker_violations","comparator":"GT","actualValue":"1","errorThreshold":"0"},
+      {"status":"ERROR","metricKey":"open_issues","comparator":"GT","actualValue":"17"}
+    ]
+  }
+}
+JSON
+        ;;
+      *) return 1 ;;
+    esac
+  }
+  export -f curl
+
+  run script/check-quality-gate.sh metadata_tmp 300
+
+  [ "$status" -eq 1 ]
+  [ "$(cat "$GITHUB_OUTPUT")" = "quality-gate-status=FAILED" ]
+  summary="$(cat "$GITHUB_STEP_SUMMARY")"
+  [[ "$summary" = "Existing job summary"* ]]
+  for report in "$output" "$summary"; do
+    [[ "$report" = *"| new_coverage | 65.9 | < 80 |"* ]]
+    [[ "$report" = *"| new_blocker_violations | 1 | > 0 |"* ]]
+    [[ "$report" = *"| open_issues | 17 | — |"* ]]
+    [[ "$report" != *"new_violations"* ]]
+  done
 }
 
 @test "pass when Quality Gate status OK" {

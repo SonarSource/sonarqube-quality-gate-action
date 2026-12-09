@@ -70,7 +70,8 @@ fi
 
 analysisId="$(jq -r '.task.analysisId' <<< "${task}")"
 qualityGateUrl="${serverUrl}/api/qualitygates/project_status?analysisId=${analysisId}"
-qualityGateStatus="$(curl --location --location-trusted --max-redirs 10 --silent --fail --show-error --user "${SONAR_TOKEN}": "${qualityGateUrl}" | jq -r '.projectStatus.status')"
+qualityGateResponse="$(curl --location --location-trusted --max-redirs 10 --silent --fail --show-error --user "${SONAR_TOKEN}": "${qualityGateUrl}")"
+qualityGateStatus="$(jq -r '.projectStatus.status' <<< "$qualityGateResponse")"
 
 dashboardUrl="$(sed -n 's/dashboardUrl=\(.*\)/\1/p' "${metadataFile}")"
 analysisResultMsg="Detailed information can be found at: ${dashboardUrl}\n"
@@ -83,6 +84,29 @@ elif [[ ${qualityGateStatus} == "WARN" ]]; then
    warn "Warnings on Quality Gate.${reset}\n\n${analysisResultMsg}"
 elif [[ ${qualityGateStatus} == "ERROR" ]]; then
    set_output "quality-gate-status" "FAILED"
+   failedConditions="$(jq -r '
+     def table_cell:
+       tostring | gsub("[[:cntrl:]]"; " ") | @html
+       | gsub("[|]"; "&#124;") | gsub("`"; "&#96;");
+     def failure_threshold:
+       if .errorThreshold == null then "—"
+       else
+         .comparator as $comparator
+         | ({LT: "<", GT: ">", EQ: "=", NE: "!="}[$comparator // ""] // ($comparator // "" | table_cell)) as $operator
+         | "\($operator) \(.errorThreshold | table_cell)" | ltrimstr(" ")
+       end;
+     .projectStatus.conditions[]?
+     | select(.status == "ERROR")
+     | [(.metricKey // "—" | table_cell), (.actualValue // "—" | table_cell), failure_threshold]
+     | "| \(join(" | ")) |"
+   ' <<< "$qualityGateResponse")"
+   if [[ -n "$failedConditions" ]]; then
+     tableHeader=$'| Condition | Actual value | Fails when |\n| --- | --- | --- |'
+     printf 'Failed quality gate conditions\n%s\n%s\n\n' "$tableHeader" "$failedConditions"
+     if [[ -n "${GITHUB_STEP_SUMMARY}" ]]; then
+       printf '## Failed quality gate conditions\n\n%s\n%s\n\n' "$tableHeader" "$failedConditions" >> "$GITHUB_STEP_SUMMARY" || true
+     fi
+   fi
    fail "Quality Gate has FAILED.${reset}\n\n${analysisResultMsg}"
 else
    set_output "quality-gate-status" "FAILED"
