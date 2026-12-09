@@ -43,4 +43,4 @@ jobs:
             -Dsonar.organization=sonarsource
             -Dsonar.sources=script
             -Dsonar.sourceEncoding=UTF-8
-            -Dsonar.sca.enabled=false
+            -Dsonar.sca.enabled=true
